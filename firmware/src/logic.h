@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -84,3 +85,44 @@ bool isMarketOpenAt(time_t now);
 // a successful fetch so a failed close fetch retries.
 bool shouldFetchStocks(bool force, bool marketOpen, bool haveData,
                        bool marketWasOpen);
+
+// ---------------------------------------------------------------------------
+// Vertical orientation
+// ---------------------------------------------------------------------------
+// Panel turned 90° clockwise: the module chain runs top-to-bottom and the
+// horizontal left-scroll reads as bottom-to-top. Each glyph is redrawn upright
+// in that frame and trimmed to its ink rows, so a glyph's width becomes its
+// height (stacked letters stay compact).
+
+// Worst-case output size: v2 header + 256 glyphs of [width][8 cols].
+#define VERTICAL_FONT_CAP (7 + 256 * 9)
+
+// Rotate an MD_MAX72XX v2 font table (header 'F', 2, ...) for the vertical
+// panel. Returns bytes written, or 0 if the source isn't v2 or dst is too
+// small. Ink-less glyphs (space) become VERTICAL_BLANK_ROWS blank columns;
+// zero-width glyphs stay zero-width.
+#define VERTICAL_BLANK_ROWS 2
+size_t rotateFontForVertical(const uint8_t* src, uint8_t* dst, size_t dstCap);
+
+// ---------------------------------------------------------------------------
+// Button double-press
+// ---------------------------------------------------------------------------
+#define DP_DEBOUNCE_MS 30
+#define DP_MAX_PRESS_MS 500  // longer presses aren't taps (keeps clear of the reset hold)
+#define DP_MAX_GAP_MS 400    // release-to-second-press window
+
+// Feed raw button samples each loop; update() returns true once per completed
+// tap-tap. Fires on the second release, so a tap followed by a long hold
+// (the factory-reset gesture) never toggles.
+class DoublePressDetector {
+ public:
+  bool update(bool pressedRaw, unsigned long nowMs);
+
+ private:
+  enum State { IDLE, FIRST_DOWN, WAIT_SECOND, SECOND_DOWN };
+  State state_ = IDLE;
+  bool raw_ = false;
+  bool stable_ = false;
+  unsigned long rawChangeMs_ = 0;
+  unsigned long edgeMs_ = 0;
+};

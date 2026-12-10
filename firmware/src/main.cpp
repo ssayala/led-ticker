@@ -17,6 +17,9 @@
 #include "pressstart_font.h"
 #include "version.h"
 
+// MD_MAX72XX's built-in system font (declared only in its private lib header).
+extern const uint8_t _sysfont[];
+
 // ============================================================================
 // File map — read setup() and loop() (bottom, under "Main") first; they are the
 // entry points. Everything above them is the units they orchestrate, ordered so
@@ -361,11 +364,14 @@ void loadDisplayMaskFromNVS() {
 
 uint8_t displayBrightness = DISPLAY_INTENSITY;
 uint16_t scrollSpeedMs = SCROLL_SPEED;
+// Panel turned 90° (BOOT double-press). Device-local: not exposed over BLE.
+bool displayVertical = false;
 
 void saveDisplaySettingsToNVS() {
   prefs.begin("display", false);
   prefs.putUChar("bright", displayBrightness);
   prefs.putUShort("scroll", scrollSpeedMs);
+  prefs.putBool("vertical", displayVertical);
   prefs.end();
 }
 
@@ -373,9 +379,10 @@ void loadDisplaySettingsFromNVS() {
   prefs.begin("display", true);
   displayBrightness = prefs.getUChar("bright", DISPLAY_INTENSITY);
   scrollSpeedMs = prefs.getUShort("scroll", SCROLL_SPEED);
+  displayVertical = prefs.getBool("vertical", false);
   prefs.end();
-  Serial.printf("Display settings: brightness=%u scroll=%ums\r\n",
-                displayBrightness, (unsigned)scrollSpeedMs);
+  Serial.printf("Display settings: brightness=%u scroll=%ums vertical=%d\r\n",
+                displayBrightness, (unsigned)scrollSpeedMs, displayVertical);
 }
 
 // ============================================================================
@@ -469,11 +476,28 @@ static char scrollBuf[MAX_STRING_LEN + 1];
 // font-select verb has something to switch to; staticFace is the single point
 // it would flip (read an NVS key, reassign, re-parse). Today it's a constant.
 static const MD_MAX72XX::fontType_t* staticFace = PRESSSTART_FONT;
+
+// Vertical twins of both faces, rotated once at boot (see
+// rotateFontForVertical). Stays false if either fails, leaving horizontal.
+static uint8_t verticalStaticFace[VERTICAL_FONT_CAP];
+static uint8_t verticalScrollFace[VERTICAL_FONT_CAP];
+static bool verticalFacesReady = false;
+
+static bool useVertical() { return displayVertical && verticalFacesReady; }
+
 static void useStaticFont() {
-  display.setFont(const_cast<MD_MAX72XX::fontType_t*>(staticFace));
+  display.setFont(useVertical() ? verticalStaticFace
+                                : const_cast<MD_MAX72XX::fontType_t*>(staticFace));
 }
 static void useScrollFont() {
-  display.setFont(nullptr);  // built-in system font
+  // nullptr = built-in system font
+  display.setFont(useVertical() ? verticalScrollFace : nullptr);
+}
+
+// Steady HH:MM / MM:SS. Vertically, four 7-row digits fill the 32 rows, so
+// the colon is dropped.
+static const char* steadyTimeFormat() {
+  return useVertical() ? "%02d%02d" : "%02d:%02d";
 }
 
 // Steady clock/timer render. The static face's condensed digits fit a five-glyph
@@ -487,6 +511,12 @@ static void renderSteadyNumber(const char* buf) {
 
 void initDisplay() {
   SPI.begin(CLK_PIN, -1, DIN_PIN, CS_PIN);
+  verticalFacesReady =
+      rotateFontForVertical(staticFace, verticalStaticFace,
+                            sizeof(verticalStaticFace)) &&
+      rotateFontForVertical(_sysfont, verticalScrollFace,
+                            sizeof(verticalScrollFace));
+  if (!verticalFacesReady) Serial.println("Vertical faces unavailable");
   display.begin();
   useStaticFont();  // a face must be set before first render; call sites reassert
   display.setIntensity(displayBrightness);
@@ -884,7 +914,8 @@ void tickStaticClock() {
   if (!getLocalTime(&t, 0)) return;
   if (staticClockLastMin == t.tm_min) return;
 
-  snprintf(scrollBuf, sizeof(scrollBuf), "%02d:%02d", t.tm_hour, t.tm_min);
+  snprintf(scrollBuf, sizeof(scrollBuf), steadyTimeFormat(), t.tm_hour,
+           t.tm_min);
 
   display.displayClear();
   renderSteadyNumber(scrollBuf);
@@ -1360,7 +1391,7 @@ void tickTimer() {
   // re-render as garbage on the next FSM step. Zero-padded MM:SS (minutes are
   // capped at TIMER_MAX_MINUTES=99) matches the 24h clock's HH:MM.
   static char buf[6];  // "MM:SS" + NUL, max "99:00"
-  snprintf(buf, sizeof(buf), "%02d:%02d", totalSec / 60, totalSec % 60);
+  snprintf(buf, sizeof(buf), steadyTimeFormat(), totalSec / 60, totalSec % 60);
   renderSteadyNumber(buf);
 }
 
@@ -2495,6 +2526,25 @@ static bool pollResetButton() {
   return false;
 }
 
+// BOOT double-tap flips horizontal/vertical. Every renderer reads the flag at
+// its next parse, so dropping the render caches is enough to repaint.
+static void pollOrientationButton() {
+  static DoublePressDetector detector;
+  if (!detector.update(digitalRead(BUTTON_PIN) == LOW, millis())) return;
+  if (!verticalFacesReady) return;
+
+  displayVertical = !displayVertical;
+  saveDisplaySettingsToNVS();
+  Serial.printf("Orientation: %s\r\n",
+                displayVertical ? "vertical" : "horizontal");
+
+  staticClockLastMin = -1;
+  lastShownTimerSec = -1;
+  invalidateStatusRender();
+  resetDisplay();  // next displayAnimate() completes -> showNext()
+  if (currentMode == MODE_IDLE) idleNeedsFirstPaint = true;
+}
+
 // ESP-IDF/ARDUHAL logs (the "[E][...]" lines) emit a bare '\n'; translate to
 // '\r\n' so raw terminals (Wokwi) don't stair-step. Our own Serial.printf
 // strings already carry '\r\n'.
@@ -2849,6 +2899,7 @@ void loop() {
   applyPendingUpdates();
 
   updateStatusLed();
+  pollOrientationButton();
   if (pollResetButton() || tickResetCountdown()) {
     // A reset countdown (button hold or remote command) owns the display this
     // tick — skip the renderers.

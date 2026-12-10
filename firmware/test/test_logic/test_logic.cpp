@@ -225,6 +225,154 @@ void test_fetch_skip_when_settled_closed(void) {
 void setUp(void) {}
 void tearDown(void) {}
 
+// ---------------------------------------------------------------------------
+// rotateFontForVertical
+// ---------------------------------------------------------------------------
+// Font covering codes 0x20..0x23: zero-width, blank (space), an "L", a dot.
+//   'L' (3 cols, rows 0-4): col0 = rows 0..4, cols 1-2 = row 4 only.
+//   '.' (1 col, row 6 only).
+static const uint8_t kFont[] = {
+    'F', 2, 0x00, 0x20, 0x00, 0x23, 8,
+    0,                      // 0x20 zero-width
+    2, 0x00, 0x00,          // 0x21 blank
+    3, 0x1F, 0x10, 0x10,    // 0x22 'L'
+    1, 0x40,                // 0x23 '.'
+};
+
+void test_rotate_rejects_non_v2(void) {
+  uint8_t src[] = {'F', 1, 0x20, 0x20, 8, 0};
+  uint8_t dst[64];
+  TEST_ASSERT_EQUAL_UINT32(0, rotateFontForVertical(src, dst, sizeof(dst)));
+}
+
+void test_rotate_rejects_small_dst(void) {
+  uint8_t dst[10];
+  TEST_ASSERT_EQUAL_UINT32(0, rotateFontForVertical(kFont, dst, sizeof(dst)));
+}
+
+void test_rotate_layout(void) {
+  uint8_t dst[64];
+  size_t n = rotateFontForVertical(kFont, dst, sizeof(dst));
+  // header + zero-width(1) + blank(1+2) + L(1+5) + dot(1+1)
+  TEST_ASSERT_EQUAL_UINT32(7 + 1 + 3 + 6 + 2, n);
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(kFont, dst, 7);  // header preserved
+
+  const uint8_t* g = dst + 7;
+  TEST_ASSERT_EQUAL_UINT8(0, g[0]);  // zero-width stays zero-width
+  g += 1;
+  TEST_ASSERT_EQUAL_UINT8(VERTICAL_BLANK_ROWS, g[0]);
+  TEST_ASSERT_EQUAL_UINT8(0, g[1]);
+  TEST_ASSERT_EQUAL_UINT8(0, g[2]);
+  g += 3;
+
+  // 'L' is 5 rows tall -> 5 output cols. 3 px wide, padded by 2 -> old
+  // columns 0,1,2 land on bits 5,4,3. Rows 0-3: only col0 lit; row 4: all.
+  TEST_ASSERT_EQUAL_UINT8(5, g[0]);
+  for (int r = 0; r < 4; r++) TEST_ASSERT_EQUAL_HEX8(0x20, g[1 + r]);
+  TEST_ASSERT_EQUAL_HEX8(0x38, g[5]);
+  g += 6;
+
+  // '.' trimmed to its single ink row, centred (pad 3 -> bit 4).
+  TEST_ASSERT_EQUAL_UINT8(1, g[0]);
+  TEST_ASSERT_EQUAL_HEX8(0x10, g[1]);
+}
+
+void test_rotate_full_width_glyph(void) {
+  // 8-wide solid bar on row 0: no padding, all 8 bits set in one column.
+  const uint8_t src[] = {'F', 2, 0, 'A', 0, 'A', 8,
+                         8, 1, 1, 1, 1, 1, 1, 1, 1};
+  uint8_t dst[32];
+  TEST_ASSERT_EQUAL_UINT32(7 + 2, rotateFontForVertical(src, dst, sizeof(dst)));
+  TEST_ASSERT_EQUAL_UINT8(1, dst[7]);
+  TEST_ASSERT_EQUAL_HEX8(0xFF, dst[8]);
+}
+
+// ---------------------------------------------------------------------------
+// DoublePressDetector
+// ---------------------------------------------------------------------------
+// Holds `pressed` from t0 to t1 (exclusive), sampling every 1 ms; returns
+// true if any sample fired.
+static bool hold(DoublePressDetector& d, bool pressed, unsigned long t0,
+                 unsigned long t1) {
+  bool fired = false;
+  for (unsigned long t = t0; t != t1; t++) fired |= d.update(pressed, t);
+  return fired;
+}
+
+void test_dp_fires_on_second_release(void) {
+  DoublePressDetector d;
+  TEST_ASSERT_FALSE(hold(d, true, 1000, 1100));
+  TEST_ASSERT_FALSE(hold(d, false, 1100, 1250));
+  TEST_ASSERT_FALSE(hold(d, true, 1250, 1350));
+  TEST_ASSERT_TRUE(hold(d, false, 1350, 1450));
+}
+
+void test_dp_single_tap_never_fires(void) {
+  DoublePressDetector d;
+  hold(d, true, 1000, 1100);
+  TEST_ASSERT_FALSE(hold(d, false, 1100, 5000));
+}
+
+void test_dp_gap_too_long(void) {
+  DoublePressDetector d;
+  hold(d, true, 1000, 1100);
+  hold(d, false, 1100, 1100 + DP_MAX_GAP_MS + 100);
+  unsigned long t = 1100 + DP_MAX_GAP_MS + 100;
+  hold(d, true, t, t + 100);
+  TEST_ASSERT_FALSE(hold(d, false, t + 100, t + 200));
+}
+
+void test_dp_tap_then_hold_never_fires(void) {
+  // The reset gesture after a stray tap must not toggle.
+  DoublePressDetector d;
+  hold(d, true, 1000, 1100);
+  hold(d, false, 1100, 1200);
+  TEST_ASSERT_FALSE(hold(d, true, 1200, 4000));
+  TEST_ASSERT_FALSE(hold(d, false, 4000, 4100));
+}
+
+void test_dp_long_first_press_never_fires(void) {
+  DoublePressDetector d;
+  hold(d, true, 1000, 1000 + DP_MAX_PRESS_MS + 100);
+  unsigned long t = 1000 + DP_MAX_PRESS_MS + 100;
+  hold(d, false, t, t + 100);
+  hold(d, true, t + 100, t + 200);
+  TEST_ASSERT_FALSE(hold(d, false, t + 200, t + 300));
+}
+
+void test_dp_bounce_is_one_press(void) {
+  // Contact chatter on a single press must not read as two taps.
+  DoublePressDetector d;
+  bool fired = false;
+  for (unsigned long t = 1000; t < 1010; t++) fired |= d.update(t % 2, t);
+  fired |= hold(d, true, 1010, 1100);
+  for (unsigned long t = 1100; t < 1110; t++) fired |= d.update(t % 2, t);
+  fired |= hold(d, false, 1110, 2000);
+  TEST_ASSERT_FALSE(fired);
+}
+
+void test_dp_fires_once_then_rearms(void) {
+  DoublePressDetector d;
+  hold(d, true, 1000, 1100);
+  hold(d, false, 1100, 1200);
+  hold(d, true, 1200, 1300);
+  TEST_ASSERT_TRUE(hold(d, false, 1300, 2000));
+  hold(d, true, 2000, 2100);
+  hold(d, false, 2100, 2200);
+  hold(d, true, 2200, 2300);
+  TEST_ASSERT_TRUE(hold(d, false, 2300, 2400));
+}
+
+void test_dp_millis_wrap(void) {
+  DoublePressDetector d;
+  unsigned long t = (unsigned long)-150;  // straddles the 32/64-bit wrap
+  hold(d, true, t, t + 80);
+  hold(d, false, t + 80, t + 160);
+  hold(d, true, t + 160, t + 240);
+  TEST_ASSERT_TRUE(hold(d, false, t + 240, t + 320));
+}
+
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_mode_all);
@@ -260,5 +408,17 @@ int main(int, char**) {
   RUN_TEST(test_fetch_force_when_closed);
   RUN_TEST(test_fetch_close_transition);
   RUN_TEST(test_fetch_skip_when_settled_closed);
+  RUN_TEST(test_rotate_rejects_non_v2);
+  RUN_TEST(test_rotate_rejects_small_dst);
+  RUN_TEST(test_rotate_layout);
+  RUN_TEST(test_rotate_full_width_glyph);
+  RUN_TEST(test_dp_fires_on_second_release);
+  RUN_TEST(test_dp_single_tap_never_fires);
+  RUN_TEST(test_dp_gap_too_long);
+  RUN_TEST(test_dp_tap_then_hold_never_fires);
+  RUN_TEST(test_dp_long_first_press_never_fires);
+  RUN_TEST(test_dp_bounce_is_one_press);
+  RUN_TEST(test_dp_fires_once_then_rearms);
+  RUN_TEST(test_dp_millis_wrap);
   return UNITY_END();
 }

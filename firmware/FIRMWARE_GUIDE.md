@@ -76,6 +76,10 @@ Every few minutes Core 0 refreshes stock quotes (Finnhub) and weather (MET Norwa
 - Stocks only fetch during US market hours; off-hours it keeps showing the last prices.
 - The device doesn't look up locations itself — the app resolves a place name to coordinates and sends those, so the firmware stays simple and keyless for weather.
 
+## Vertical mode
+
+Double-tapping BOOT flips the panel between horizontal and vertical (stood on end, turned 90° clockwise). Nothing new is drawn: at boot both fonts are rotated into RAM copies with each glyph upright and trimmed to its height, and the font helpers pick those copies when vertical is on. The usual left-scroll then reads as bottom-to-top, four letters tall. The steady clock and timer drop their colon so four digits fit the 32 rows. The idle pixel and the timer explosion are drawn in raw coordinates and work either way. The setting is saved but is not exposed over Bluetooth.
+
 ## Resetting
 
 A factory reset wipes all configuration, forgets paired devices, rotates the PIN, and reboots into setup. Two ways to trigger it — hold the BOOT button for 10 seconds, or send a reset command from the app. Both show a visible countdown you can abort first (release the button, or power-cycle the device).

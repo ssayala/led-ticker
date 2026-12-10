@@ -19,6 +19,7 @@ Desk sign + ambient ticker built on an ESP32-S3 and a 4-in-1 MAX7219 LED matrix.
 - **Companion mobile app** — multi-device switcher, preset chip grid, and per-category display toggles, on [iOS](https://apps.apple.com/app/id6772027776) and [Android](https://github.com/ssayala/led-ticker-android).
 - **Configured entirely over BLE** — no build-time secrets; WiFi, Finnhub key, tickers, locations, mode, timezone, and active sign all set wirelessly and persisted.
 - **PIN-gated BLE** — every write requires a 6-digit PIN, generated on first boot and rotated on factory reset.
+- **Vertical mode**: stand the panel on end (turned 90° clockwise) and double-tap the BOOT button. Text stacks one letter per row and scrolls bottom to top; the steady clock drops its colon to fit. Double-tap again to go back. The setting survives reboots.
 - **Factory reset** — hold the BOOT button for 10 s to wipe all settings, forget every BLE bond, and reboot into setup mode with a fresh PIN.
 
 ## Hardware

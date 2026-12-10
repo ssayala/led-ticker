@@ -28,13 +28,14 @@ Missing prereqs (WiFi creds, Finnhub key) divert to `MODE_SETUP`.
 - **Board:** Freenove ESP32-S3-WROOM (FNK0099). PCB in `hardware/pcb/` is module-specific.
 - **Display:** 4-in-1 MAX7219 (FC16), hardware SPI. DIN=GPIO6, CLK=GPIO4, CS=GPIO5. Must call `SPI.begin(CLK, -1, DIN, CS)` before display init.
 - **Status LED:** WS2812 on GPIO 48, blue during fetches.
+- **Orientation:** BOOT double-tap toggles vertical mode (panel turned 90° CW). Device-local, no BLE: both faces are rotated into RAM at boot (`rotateFontForVertical`) and swapped in by `useStaticFont`/`useScrollFont`, so the existing left-scroll reads as bottom-to-top.
 - **Reset button:** BOOT button (GPIO 0) held 10 s during runtime → factory reset (wipes NVS, rotates PIN, forgets bonds, reboots). Safe to poll at runtime, but do **not** hold it while pressing the physical RESET button — that drops the chip into the ROM bootloader.
 - **Porting:** pins plus `HARDWARE_TYPE`/`MAX_DEVICES` are in `firmware/src/config.h`.
 
 ## Configuration
 
 - No build-time secrets — `firmware/src/secrets.h` does not exist. `config.h` is compile-time defaults only.
-- **NVS namespaces:** `wifi`, `apikey`, `tickers`, `locs`, `display` (keys `mask`, `bright`, `scroll`), `time` (key `tz`), `pin` (keys `code`, `on`). `msgs`/`status` are tombstones.
+- **NVS namespaces:** `wifi`, `apikey`, `tickers`, `locs`, `display` (keys `mask`, `bright`, `scroll`, `vertical`), `time` (key `tz`), `pin` (keys `code`, `on`). `msgs`/`status` are tombstones.
 - Fetched quotes/weather and the active sign are RAM-only — a power cycle clears the sign and resumes ambient.
 - **BLE name:** `LED-Ticker-XXXX` (low 2 bytes of chip MAC) — primary control plane. CLI: `uv run tools/led.py <cmd>` (thin shim over the `led_ticker` package in `tools/src/`; `pip install led-ticker` also gives a `led` command). Use `led.py devices` to list units and `--device XXXX` to target one when several are in range. Companion mobile apps use the same service; BLE is the contract, so app iteration needs no firmware change.
 - **Serial console:** a USB-serial command path (`src/console.{h,cpp}` pure parser + `dispatchConsoleCmd`/`pollSerialConsole` in `main.cpp`) mirrors every BLE verb by writing the same `pending*` buffers — for dev/test and as the **only** control path in Wokwi (BLE isn't simulated). Bypasses the PIN gate (physical USB already allows reflashing). Compiled out on real hardware via `CONSOLE_ENABLED` (`config.h` default 1; `env:esp32-s3` sets `-DCONSOLE_ENABLED=0`, `env:wokwi` keeps it on). `wifi <ssid>` (no pass) = open network; `sign` composes `text|0`. Details in [`firmware/FIRMWARE_GUIDE.md`](firmware/FIRMWARE_GUIDE.md).

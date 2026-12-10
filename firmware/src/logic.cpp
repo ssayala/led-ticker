@@ -128,3 +128,93 @@ bool shouldFetchStocks(bool force, bool marketOpen, bool haveData,
   if (marketOpen) return true;    // normal in-session refresh
   return marketWasOpen;           // just closed: grab the settled close once
 }
+
+size_t rotateFontForVertical(const uint8_t* src, uint8_t* dst, size_t dstCap) {
+  const size_t kHeader = 7;
+  if (src[0] != 'F' || src[1] != 2 || dstCap < kHeader) return 0;
+  const unsigned first = (src[2] << 8) | src[3];
+  const unsigned last = (src[4] << 8) | src[5];
+  if (last < first) return 0;
+  memcpy(dst, src, kHeader);
+
+  size_t in = kHeader, out = kHeader;
+  for (unsigned code = first; code <= last; code++) {
+    const uint8_t w = src[in++];
+    const uint8_t* cols = src + in;
+    in += w;
+
+    uint8_t inkRows = 0;
+    for (uint8_t c = 0; c < w; c++) inkRows |= cols[c];
+
+    if (w == 0 || inkRows == 0) {
+      const uint8_t blank = w ? VERTICAL_BLANK_ROWS : 0;
+      if (out + 1 + blank > dstCap) return 0;
+      dst[out++] = blank;
+      memset(dst + out, 0, blank);
+      out += blank;
+      continue;
+    }
+
+    uint8_t top = 0, bottom = 7;
+    while (!(inkRows & (1 << top))) top++;
+    while (!(inkRows & (1 << bottom))) bottom--;
+    const uint8_t outW = bottom - top + 1;
+    if (out + 1 + outW > dstCap) return 0;
+
+    // Viewer (x right, y down) after a CW turn: y = old column index,
+    // x = 7 - old row. Centre the glyph across the 8-px panel width.
+    const uint8_t span = w > 8 ? 8 : w;
+    const uint8_t pad = (8 - span) / 2;
+    dst[out++] = outW;
+    for (uint8_t r = top; r <= bottom; r++) {
+      uint8_t col = 0;
+      for (uint8_t c = 0; c < span; c++)
+        if (cols[c] & (1 << r)) col |= 1 << (7 - (c + pad));
+      dst[out++] = col;
+    }
+  }
+  return out;
+}
+
+bool DoublePressDetector::update(bool pressedRaw, unsigned long nowMs) {
+  if (pressedRaw != raw_) {
+    raw_ = pressedRaw;
+    rawChangeMs_ = nowMs;
+  }
+
+  if (state_ == WAIT_SECOND && nowMs - edgeMs_ > DP_MAX_GAP_MS) state_ = IDLE;
+  if ((state_ == FIRST_DOWN || state_ == SECOND_DOWN) &&
+      nowMs - edgeMs_ > DP_MAX_PRESS_MS)
+    state_ = IDLE;  // a hold, not a tap; its release is ignored in IDLE
+
+  if (raw_ == stable_ || nowMs - rawChangeMs_ < DP_DEBOUNCE_MS) return false;
+  stable_ = raw_;
+
+  switch (state_) {
+    case IDLE:
+      if (stable_) {
+        state_ = FIRST_DOWN;
+        edgeMs_ = nowMs;
+      }
+      break;
+    case FIRST_DOWN:
+      if (!stable_) {
+        state_ = WAIT_SECOND;
+        edgeMs_ = nowMs;
+      }
+      break;
+    case WAIT_SECOND:
+      if (stable_) {
+        state_ = SECOND_DOWN;
+        edgeMs_ = nowMs;
+      }
+      break;
+    case SECOND_DOWN:
+      if (!stable_) {
+        state_ = IDLE;
+        return true;
+      }
+      break;
+  }
+  return false;
+}
